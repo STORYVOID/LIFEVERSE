@@ -78,7 +78,7 @@ Reusable story-scoped item definitions and per-run quantities / acquisition meta
 ### `unlocked_endings`
 Records endings achieved by a user for a story, with the run that unlocked them and timestamp. Unique user/story/ending prevents duplicate gallery entries.
 
-Progress save must update current node and run variables consistently. Client-side cache is optional and never authoritative. Rewind must use recorded history / checkpoints and must not fabricate a choice or silently alter wallet transactions.
+Progress save must update current node and run variables consistently. Player clients have read-only RLS access to run state, run variables, choice history, inventory, and ending unlock records; trusted Edge Functions / narrowly scoped database functions will perform validated writes. This prevents clients from inventing choices, jumping to arbitrary nodes, or granting themselves items / endings. Client-side cache is optional and never authoritative. Rewind must use recorded history / checkpoints and must not fabricate a choice or silently alter wallet transactions.
 
 ## 5. Coin foundation
 
@@ -127,7 +127,7 @@ RLS is enabled on all public application tables.
 | Wallet, transactions, unlocks | Own rows read-only | Server-side support only |
 | Storage media | Read public published assets; upload/manage restricted to admin | Manage content assets |
 
-Policies must check ownership through `auth.uid()` and admin status through `public.is_admin()`. Never rely on hidden UI controls as security. Storage bucket policies must mirror content visibility and admin upload permissions.
+Policies must check ownership through `auth.uid()` and admin status through `public.is_admin()`. The initial migration intentionally grants players no direct INSERT / UPDATE / DELETE policy on gameplay state or wallet tables. Trusted server-side operations are required for gameplay mutations; service-role credentials remain server-only. Never rely on hidden UI controls as security. Storage bucket policies must mirror content visibility and admin upload permissions.
 
 ## 8. Indexing and constraints
 - Unique indexes on slugs, language codes per translated entity, chapter number / order, node key per chapter, variable key per story, expression key per character, ending key per story, and sequence number per run.
