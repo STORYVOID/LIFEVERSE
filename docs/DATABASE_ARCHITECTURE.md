@@ -1,229 +1,148 @@
+# LIFEVERSE — Database Architecture (Phase 1)
 
-# LIFEVERSE Database Architecture
+**Status:** Approved design baseline; SQL migration is version-controlled but has not been applied to a Supabase project.
 
-## 1. Technology
-- Supabase PostgreSQL
-- Supabase Auth
-- Supabase Storage
-- Row Level Security (RLS)
+## 1. Design principles
+- PostgreSQL is the source of truth for published content and account progress.
+- UUID primary keys provide stable references for graph nodes and content records.
+- Narrative content is separated from presentation code and localized in translation tables.
+- Content is authored as a directed graph: a choice references a destination node.
+- A `story_run` is one playthrough. Replay creates a new run rather than resetting history.
+- JSONB is reserved for flexible snapshots / structured dialogue payloads; relationships and frequently queried entities remain relational.
+- Timestamps are stored as `timestamptz`; server-generated timestamps are authoritative.
+- Every content table has explicit publication state where appropriate.
+- Foreign keys, uniqueness constraints, check constraints, and indexes enforce structural integrity.
 
-## 2. User System
-### profiles
-- id (references auth.users)
-- username
-- avatar_url
-- preferred_language
-- created_at
-- updated_at
+## 2. Identity and authorization
 
-### user_roles
-- id
-- user_id
-- role (admin/player)
+### `profiles`
+One row per Supabase Auth user. `id` is both primary key and FK to `auth.users(id)`. Holds public profile fields such as username, avatar path, preferred language, and timestamps.
 
-### user_settings
-- user_id
-- settings (JSONB)
+### `user_settings`
+One row per user for non-security preferences such as sound, reduced motion, and display settings.
 
-## 3. World System
-### worlds
-- id
-- slug
-- cover_image
-- status
-- display_order
-- created_at
+**Admin source of truth:** JWT `app_metadata.role = 'admin'`. Do not create a client-writable role table as an authorization source. Only trusted server-side tooling may set app metadata. RLS helper `public.is_admin()` reads the signed JWT app metadata claim.
 
-### world_translations
-- id
-- world_id
-- language_code (en/hi-Latn)
-- title
-- description
+## 3. Content model
 
-## 4. Story System
-### stories
-- id
-- world_id
-- slug
-- cover_image
-- unlock_type (free/coins)
-- coin_price
-- status
-- display_order
+### Worlds and categories
+- `categories`: reusable genre/category records with stable slug and display order.
+- `worlds`: world identity, slug, poster path, visibility status, and display order.
+- `world_translations`: localized world title and description.
+- `world_categories`: many-to-many mapping between worlds and categories.
 
-### story_translations
-- id
-- story_id
-- language_code
-- title
-- description
+### Stories and chapters
+- `stories`: belongs to a world; includes slug, cover path, status, unlock type, coin price, and content version.
+- `story_translations`: localized title, synopsis, and optional long description.
+- `chapters`: ordered chapter records within a story, with a stable chapter key and status.
+- `chapter_translations`: localized chapter title and description.
 
-### chapters
-- id
-- story_id
-- chapter_number
-- status
-- display_order
+All launch stories use `unlock_type = 'free'` and `coin_price = 0`. The database may describe future coin-locked content, but purchase / unlock spending is not enabled at launch.
 
-### chapter_translations
-- id
-- chapter_id
-- language_code
-- title
-- description
+### Characters and visual assets
+- `characters`: reusable character identity, not restricted to one story.
+- `story_characters`: many-to-many relationship between stories and characters, with optional role / sort order.
+- `character_translations`: localized name and description.
+- `character_expressions`: expression key, artwork path, and optional metadata (neutral, happy, shy, surprised, etc.).
 
-## 5. Characters
-### characters
-- id
-- story_id
-- avatar_url
+### Narrative graph
+- `story_nodes`: scene/node identity, chapter, stable node key, node type, background path, optional default character / expression, and display order.
+- `node_translations`: localized narrative text and structured dialogue payload. Dialogue payload is JSONB with a documented application-level schema (speaker character ID or label, text, expression, optional presentation metadata).
+- `choices`: choice identity, source node, destination node, sort order, enabled state, and optional coin requirement.
+- `choice_translations`: localized choice label.
+- `choice_conditions`: conditions that must pass for a choice to be visible / selectable.
+- `story_variables`: typed variable definitions and defaults, scoped to a story.
+- `choice_effects`: variable mutations caused by a choice (set, add, subtract, or boolean flag operations as defined by the engine).
 
-### character_translations
-- id
-- character_id
-- language_code
-- name
-- description
+Node types include narrative, choice, and ending. The runtime must not assume every node has a choice; a node may auto-advance or present dialogue according to its content.
 
-## 6. Scene Engine
-### scenes
-- id
-- chapter_id
-- scene_key
-- scene_type (narrative/choice/ending)
-- background_url
-- character_id
-- ending_id
-- display_order
+### Endings
+- `story_endings`: stable ending key, story association, optional artwork path, and ending metadata.
+- `ending_translations`: localized ending title and description.
+- An ending node references its configured ending. Unlocking an ending is recorded per player run and user.
 
-### scene_translations
-- id
-- scene_id
-- language_code
-- content
-- dialogue
-- speaker_text
+## 4. Player state
 
-## 7. Choices
-### choices
-- id
-- scene_id
-- next_scene_id
-- display_order
-- is_enabled
+### `story_runs`
+One row per playthrough: user, story, current node, run status, content version snapshot, start / update / completion timestamps. A user may have multiple runs for the same story.
 
-### choice_translations
-- id
-- choice_id
-- language_code
-- choice_text
+### `run_variables`
+Current values for story variables in a run. Unique per run and variable. Values use JSONB to support typed scalar values while the variable definition controls validation.
 
-## 8. Story Variables
-### story_variables
-- id
-- story_id
-- variable_key
-- default_value
+### `choice_history`
+Append-only record of choices selected in a run, including source node, destination node, choice, sequence number, and timestamp. Sequence uniqueness preserves deterministic rewind / replay ordering.
 
-### choice_effects
-- id
-- choice_id
-- variable_id
-- operation
-- effect_value
+### `inventory_items` and `user_inventory`
+Reusable story-scoped item definitions and per-run quantities / acquisition metadata. Inventory is run-scoped so replay does not leak items across playthroughs.
 
-Supported operations:
-- set
-- add
-- subtract
+### `unlocked_endings`
+Records endings achieved by a user for a story, with the run that unlocked them and timestamp. Unique user/story/ending prevents duplicate gallery entries.
 
-## 9. Endings
-### endings
-- id
-- story_id
-- ending_key
-- ending_image
+Progress save must update current node and run variables consistently. Player clients have read-only RLS access to run state, run variables, choice history, inventory, and ending unlock records; trusted Edge Functions / narrowly scoped database functions will perform validated writes. This prevents clients from inventing choices, jumping to arbitrary nodes, or granting themselves items / endings. Client-side cache is optional and never authoritative. Rewind must use recorded history / checkpoints and must not fabricate a choice or silently alter wallet transactions.
 
-### ending_translations
-- id
-- ending_id
-- language_code
-- title
-- description
+## 5. Coin foundation
 
-## 10. Player Progress
-### story_runs
-- id
-- user_id
-- story_id
-- current_scene_id
-- status
-- started_at
-- updated_at
-- completed_at
+- `coin_wallets`: one wallet per user, non-negative integer balance.
+- `coin_transactions`: immutable ledger entries with signed amount, transaction type, reference, and timestamp.
+- `story_unlocks`: unique user/story unlock record and price paid.
+- Players may read their own wallet, ledger, and unlocks.
+- Players cannot insert, update, or delete wallet or ledger records directly.
+- Future spend / grant operations must use an atomic, server-validated database function or Edge Function with idempotency protection and transaction locking.
+- Launch configuration: all stories free; no real-money purchase, paid unlock, ad reward, or spending operation enabled.
 
-### run_variables
-- id
-- run_id
-- variable_id
-- current_value
+## 6. Relationship map
 
-### choice_history
-- id
-- run_id
-- choice_id
-- selected_at
+```text
+auth.users
+  └── profiles ── user_settings
+       ├── story_runs ── run_variables
+       │      ├── choice_history
+       │      └── user_inventory ── inventory_items
+       ├── unlocked_endings ── story_endings
+       ├── coin_wallets
+       └── coin_transactions
 
-## 11. Coin Economy
-### wallets
-- user_id
-- balance
+worlds ── world_translations
+  ├── world_categories ── categories
+  └── stories ── story_translations
+       ├── chapters ── chapter_translations
+       │    └── story_nodes ── node_translations
+       │         └── choices ── choice_translations
+       │              ├── choice_conditions
+       │              └── choice_effects ── story_variables
+       ├── story_characters ── characters ── character_expressions
+       └── story_endings ── ending_translations
+```
 
-### coin_transactions
-- id
-- user_id
-- amount
-- transaction_type
-- reference_id
-- created_at
+## 7. RLS policy model
 
-### story_unlocks
-- id
-- user_id
-- story_id
-- coins_paid
-- unlocked_at
+RLS is enabled on all public application tables.
 
-All launch stories are free.
-Coin purchases and paid unlocks remain disabled
-until a future update.
+| Data | Anonymous / player | Admin |
+|---|---|---|
+| Published worlds, categories, stories, chapters, nodes, translations, characters, choices, endings | Read published content only | Full content management |
+| Draft / archived content | No access | Full content management |
+| Profiles and settings | Own rows only | Admin support access as explicitly needed |
+| Runs, variables, history, inventory | Own rows only | No routine player-state mutation |
+| Wallet, transactions, unlocks | Own rows read-only | Server-side support only |
+| Storage media | Read public published assets; upload/manage restricted to admin | Manage content assets |
 
-## 12. Security
-- Enable RLS on all user-related tables.
-- Users can only access their own profiles and progress.
-- Admin permissions must be verified securely.
-- Never allow users to directly edit their coin balance.
-- Coin spending must use an atomic database function.
-- Never expose Supabase service-role keys in frontend code.
+Policies must check ownership through `auth.uid()` and admin status through `public.is_admin()`. The initial migration intentionally grants players no direct INSERT / UPDATE / DELETE policy on gameplay state or wallet tables. Trusted server-side operations are required for gameplay mutations; service-role credentials remain server-only. Never rely on hidden UI controls as security. Storage bucket policies must mirror content visibility and admin upload permissions.
 
-## 13. Architecture Rules
-- All content must be managed through database records.
-- UI must not contain hardcoded story content.
-- Every scene must have a stable ID.
-- Choices must connect to valid next scenes.
-- Every localized content record must have a language code.
-- English and Hinglish are launch languages.
-- More languages must be supported without restructuring.
-- Progress saving must preserve scene and variable state.
-- Content additions must not require application code changes.
+## 8. Indexing and constraints
+- Unique indexes on slugs, language codes per translated entity, chapter number / order, node key per chapter, variable key per story, expression key per character, ending key per story, and sequence number per run.
+- Index all foreign-key columns used in joins and RLS ownership filters.
+- Check constraints enforce valid statuses, node types, unlock types, non-negative prices / balances / quantities, supported effect operations, and supported variable types.
+- Choice destinations must belong to the same story as the source node. Cross-story edges are invalid.
+- Publish validation checks that each story has a valid start node, all destinations exist, ending nodes map to endings belonging to the same story, required translations exist, and no invalid / dangling graph references remain.
 
-## 14. Future Admin Features
-- Create and edit worlds.
-- Create stories and chapters.
-- Create scenes and branching choices.
-- Manage characters and endings.
-- Upload images.
-- Manage translations.
-- Set free or coin unlock status.
-- Publish and unpublish content.
+## 9. Migration and deployment rules
+1. Keep schema changes in ordered files under `supabase/migrations/`.
+2. Review migration SQL before applying it to the Supabase project.
+3. Never place project secrets or service-role keys in GitHub.
+4. Apply migrations first to a non-production Supabase project and verify RLS with anonymous, player, and admin test accounts.
+5. Back up production data before future destructive migrations.
+6. Do not edit an already-applied migration; add a new forward migration.
+
+## 10. Explicit non-goals for Phase 1
+This phase defines architecture and the database baseline only. It does not build the player UI, admin UI, story runtime, authentication screens, visual-novel mode, or apply the SQL to a live Supabase project.
