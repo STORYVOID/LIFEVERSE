@@ -268,7 +268,7 @@ create table public.story_runs (
   started_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   completed_at timestamptz,
-  foreign key (current_node_id, story_id) references public.story_nodes(id, story_id) on delete set null,
+  foreign key (current_node_id, story_id) references public.story_nodes(id, story_id) on delete restrict,
   constraint story_run_snapshot_object_chk check (jsonb_typeof(state_snapshot) = 'object'),
   constraint story_run_completion_chk check ((status = 'completed' and completed_at is not null) or status <> 'completed')
 );
@@ -347,6 +347,33 @@ create table public.story_unlocks (
   unlocked_at timestamptz not null default now(),
   primary key (user_id, story_id)
 );
+
+-- Create private account defaults automatically after Supabase Auth signup.
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $
+begin
+  insert into public.profiles (id, username)
+  values (new.id, nullif(new.raw_user_meta_data ->> 'username', ''))
+  on conflict (id) do nothing;
+
+  insert into public.user_settings (user_id) values (new.id)
+  on conflict (user_id) do nothing;
+
+  insert into public.coin_wallets (user_id) values (new.id)
+  on conflict (user_id) do nothing;
+
+  return new;
+end;
+$;
+
+drop trigger if exists on_auth_user_created_lifeverse on auth.users;
+create trigger on_auth_user_created_lifeverse
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
 
 -- Query and policy indexes.
 create index worlds_status_order_idx on public.worlds(status, display_order);
@@ -494,18 +521,16 @@ create policy "effects_admin_all" on public.choice_effects for all
 -- Story-run state is private to the owning user.
 create policy "runs_select_own_or_admin" on public.story_runs for select
   using (user_id = (select auth.uid()) or public.is_admin());
-create policy "runs_insert_own_or_admin" on public.story_runs for insert
-  with check (user_id = (select auth.uid()) or public.is_admin());
-create policy "runs_update_own_or_admin" on public.story_runs for update
-  using (user_id = (select auth.uid()) or public.is_admin())
-  with check (user_id = (select auth.uid()) or public.is_admin());
-create policy "run_variables_own_or_admin" on public.run_variables for all
-  using (exists (select 1 from public.story_runs r where r.id = run_id and (r.user_id = (select auth.uid()) or public.is_admin())))
-  with check (exists (select 1 from public.story_runs r where r.id = run_id and (r.user_id = (select auth.uid()) or public.is_admin())));
+create policy "runs_admin_all" on public.story_runs for all
+  using (public.is_admin()) with check (public.is_admin());
+create policy "run_variables_select_own_or_admin" on public.run_variables for select
+  using (exists (select 1 from public.story_runs r where r.id = run_id and (r.user_id = (select auth.uid()) or public.is_admin())));
+create policy "run_variables_admin_all" on public.run_variables for all
+  using (public.is_admin()) with check (public.is_admin());
 create policy "history_select_own_or_admin" on public.choice_history for select
   using (exists (select 1 from public.story_runs r where r.id = run_id and (r.user_id = (select auth.uid()) or public.is_admin())));
-create policy "history_insert_own_or_admin" on public.choice_history for insert
-  with check (exists (select 1 from public.story_runs r where r.id = run_id and (r.user_id = (select auth.uid()) or public.is_admin())));
+create policy "history_admin_all" on public.choice_history for all
+  using (public.is_admin()) with check (public.is_admin());
 create policy "inventory_select_own_or_admin" on public.user_inventory for select
   using (exists (select 1 from public.story_runs r where r.id = run_id and (r.user_id = (select auth.uid()) or public.is_admin())));
 create policy "inventory_admin_write" on public.user_inventory for all
