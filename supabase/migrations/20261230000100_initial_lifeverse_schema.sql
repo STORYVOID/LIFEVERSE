@@ -215,7 +215,8 @@ create table public.choices (
   coin_cost integer not null default 0 check (coin_cost >= 0),
   created_at timestamptz not null default now(),
   foreign key (source_node_id, story_id) references public.story_nodes(id, story_id) on delete cascade,
-  foreign key (destination_node_id, story_id) references public.story_nodes(id, story_id) on delete restrict
+  foreign key (destination_node_id, story_id) references public.story_nodes(id, story_id) on delete restrict,
+  unique (id, story_id)
 );
 
 create table public.choice_translations (
@@ -241,8 +242,11 @@ create table public.story_variables (
 
 create table public.choice_conditions (
   id uuid primary key default gen_random_uuid(),
-  choice_id uuid not null references public.choices(id) on delete cascade,
-  variable_id uuid not null references public.story_variables(id) on delete cascade,
+  story_id uuid not null,
+  choice_id uuid not null,
+  variable_id uuid not null,
+  foreign key (choice_id, story_id) references public.choices(id, story_id) on delete cascade,
+  foreign key (variable_id, story_id) references public.story_variables(id, story_id) on delete cascade,
   operator text not null check (operator in ('eq','neq','gt','gte','lt','lte','contains','is_set')),
   expected_value jsonb,
   constraint choice_condition_value_chk check (operator = 'is_set' or expected_value is not null)
@@ -250,8 +254,11 @@ create table public.choice_conditions (
 
 create table public.choice_effects (
   id uuid primary key default gen_random_uuid(),
-  choice_id uuid not null references public.choices(id) on delete cascade,
-  variable_id uuid not null references public.story_variables(id) on delete cascade,
+  story_id uuid not null,
+  choice_id uuid not null,
+  variable_id uuid not null,
+  foreign key (choice_id, story_id) references public.choices(id, story_id) on delete cascade,
+  foreign key (variable_id, story_id) references public.story_variables(id, story_id) on delete cascade,
   operation text not null check (operation in ('set','add','subtract','toggle')),
   effect_value jsonb,
   constraint choice_effect_value_chk check (operation = 'toggle' or effect_value is not null)
@@ -270,12 +277,17 @@ create table public.story_runs (
   completed_at timestamptz,
   foreign key (current_node_id, story_id) references public.story_nodes(id, story_id) on delete restrict,
   constraint story_run_snapshot_object_chk check (jsonb_typeof(state_snapshot) = 'object'),
-  constraint story_run_completion_chk check ((status = 'completed' and completed_at is not null) or status <> 'completed')
+  constraint story_run_completion_chk check ((status = 'completed' and completed_at is not null) or status <> 'completed'),
+  unique (id, story_id),
+  unique (id, user_id, story_id)
 );
 
 create table public.run_variables (
-  run_id uuid not null references public.story_runs(id) on delete cascade,
-  variable_id uuid not null references public.story_variables(id) on delete cascade,
+  run_id uuid not null,
+  story_id uuid not null,
+  variable_id uuid not null,
+  foreign key (run_id, story_id) references public.story_runs(id, story_id) on delete cascade,
+  foreign key (variable_id, story_id) references public.story_variables(id, story_id) on delete cascade,
   current_value jsonb not null,
   updated_at timestamptz not null default now(),
   primary key (run_id, variable_id)
@@ -283,10 +295,15 @@ create table public.run_variables (
 
 create table public.choice_history (
   id uuid primary key default gen_random_uuid(),
-  run_id uuid not null references public.story_runs(id) on delete cascade,
-  choice_id uuid not null references public.choices(id) on delete restrict,
-  source_node_id uuid not null references public.story_nodes(id) on delete restrict,
-  destination_node_id uuid not null references public.story_nodes(id) on delete restrict,
+  run_id uuid not null,
+  story_id uuid not null,
+  choice_id uuid not null,
+  source_node_id uuid not null,
+  destination_node_id uuid not null,
+  foreign key (run_id, story_id) references public.story_runs(id, story_id) on delete cascade,
+  foreign key (choice_id, story_id) references public.choices(id, story_id) on delete restrict,
+  foreign key (source_node_id, story_id) references public.story_nodes(id, story_id) on delete restrict,
+  foreign key (destination_node_id, story_id) references public.story_nodes(id, story_id) on delete restrict,
   sequence_number integer not null check (sequence_number > 0),
   selected_at timestamptz not null default now(),
   unique (run_id, sequence_number)
@@ -304,8 +321,11 @@ create table public.inventory_items (
 );
 
 create table public.user_inventory (
-  run_id uuid not null references public.story_runs(id) on delete cascade,
-  item_id uuid not null references public.inventory_items(id) on delete cascade,
+  run_id uuid not null,
+  story_id uuid not null,
+  item_id uuid not null,
+  foreign key (run_id, story_id) references public.story_runs(id, story_id) on delete cascade,
+  foreign key (item_id, story_id) references public.inventory_items(id, story_id) on delete cascade,
   quantity integer not null default 1 check (quantity >= 0),
   acquired_at timestamptz not null default now(),
   metadata jsonb not null default '{}'::jsonb,
@@ -317,7 +337,8 @@ create table public.unlocked_endings (
   user_id uuid not null references public.profiles(id) on delete cascade,
   story_id uuid not null references public.stories(id) on delete cascade,
   ending_id uuid not null,
-  run_id uuid not null references public.story_runs(id) on delete cascade,
+  run_id uuid not null,
+  foreign key (run_id, user_id, story_id) references public.story_runs(id, user_id, story_id) on delete cascade,
   unlocked_at timestamptz not null default now(),
   primary key (user_id, story_id, ending_id),
   foreign key (ending_id, story_id) references public.story_endings(id, story_id) on delete cascade
