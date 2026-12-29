@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import {
   ArrowLeft, Bell, BookOpen, ChevronRight, Compass, Crown, Flame,
-  Gamepad2, Heart, Home, Library, LockKeyhole, Play, Search, Settings,
-  Sparkles, Star, UserRound, Wallet, Zap
+  Home, Library, LockKeyhole, Play, Search, Settings, Sparkles, UserRound, Wallet
 } from 'lucide-react';
 
 type Tab = 'home' | 'worlds' | 'journey' | 'profile';
@@ -62,7 +61,7 @@ export default function App() {
         <p className="genre">{selected.genre}</p>
         <p className="description">{selected.description}</p>
         <div className="detail-stats"><span><BookOpen size={16} /> {selected.chapters} chapters</span><span><Sparkles size={16} /> Multiple endings</span></div>
-        <button className="primary-button" onClick={() => setTab('journey')}><Play size={17} fill="currentColor" /> {selected.id === 'redline' ? 'Coming soon' : 'View story details'} <ChevronRight size={17} /></button>
+        <button className="primary-button" onClick={() => { setSelected(null); setTab('worlds'); }}><Compass size={17} /> Browse worlds <ChevronRight size={17} /></button>
         <p className="small-note">Story preview UI · Gameplay and save system arrive in the next phases.</p>
       </div>
     </main> : <>
